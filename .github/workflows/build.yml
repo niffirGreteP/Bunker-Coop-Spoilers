@@ -1,0 +1,48 @@
+# Builds the app on Linux and Windows for every push, so a change that breaks either build shows up
+# straight away. The binaries are kept as downloads on the run's page for testing: this makes no
+# releases.
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux
+            bin: bunker-spoiler
+          - os: windows-latest
+            name: windows
+            bin: bunker-spoiler.exe
+    runs-on: ${{ matrix.os }}
+    env:
+      # Windows: build the C runtime into the .exe, so it runs without the Visual C++ runtime installed
+      RUSTFLAGS: ${{ matrix.name == 'windows' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build libraries
+        if: matrix.name == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bunker-spoiler-${{ matrix.name }}
+          path: target/release/${{ matrix.bin }}
+          retention-days: 30
