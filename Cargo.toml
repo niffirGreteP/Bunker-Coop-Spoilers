@@ -5,7 +5,7 @@ edition = "2024"
 description = "Spoiler log for Amnesia: The Bunker with the Bunker Co-op mod's seeded worlds"
 
 [dependencies]
-eframe = "0.38"
+eframe = { version = "0.38", features = ["glow"] }
 roxmltree = "0.21"
 flate2 = "1.1"
 anyhow = "1"

@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex};
 pub fn run(seed: Option<String>) -> anyhow::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_title("Bunker Co-op seed spoiler"),
+        // Windows: OpenGL works everywhere, Wine and Proton included, where wgpu's DirectX 12 and
+        // Vulkan paths crash under Wine. Elsewhere wgpu works well.
+        renderer: if cfg!(windows) { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         ..Default::default()
     };
     eframe::run_native("bunker-spoiler", opts, Box::new(move |cc| {
