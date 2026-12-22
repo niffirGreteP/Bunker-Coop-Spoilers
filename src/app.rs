@@ -79,6 +79,10 @@ impl Layers {
 
 struct App {
     folder: String,
+    /// Open the folder picker once the window is up (the game wasn't found at start).
+    auto_browse: bool,
+    /// Why the last picked folder wasn't accepted.
+    folder_msg: Option<String>,
     load: Load,
     gd: Option<Arc<GameData>>,
     seed_text: String,
@@ -103,6 +107,8 @@ impl App {
     fn new() -> App {
         let folder = find_game_folder().map(|p| p.display().to_string()).unwrap_or_default();
         let mut a = App {
+            auto_browse: folder.is_empty(),
+            folder_msg: None,
             folder,
             load: Load::Idle,
             gd: None,
@@ -130,7 +136,12 @@ impl App {
     }
 
     fn start_load(&mut self) {
-        let root = PathBuf::from(self.folder.trim());
+        let mut root = PathBuf::from(self.folder.trim());
+        // a Steam library or steamapps folder that holds the game will do
+        if let Some(g) = resolve_game_folder(&root) {
+            root = g;
+            self.folder = root.display().to_string();
+        }
         self.logged = save::worlds_from_logs(&root);
         let progress = Arc::new(Mutex::new("Starting".to_string()));
         let result: LoadResult = Arc::new(Mutex::new(None));
@@ -253,7 +264,7 @@ impl App {
         ui.add_space(10.0);
         ui.heading("Difficulty");
         let Some(gd) = self.gd.clone() else {
-            ui.label("(loading the game data)");
+            ui.label(if matches!(self.load, Load::Loading(..)) { "(loading the game data)" } else { "(no game data yet)" });
             self.folder_ui(ui);
             return;
         };
@@ -359,11 +370,42 @@ impl App {
         self.folder_ui(ui);
     }
 
+    /// Ask for the game folder with the system's folder picker, and load it if it is the game's.
+    fn browse(&mut self) {
+        let mut d = rfd::FileDialog::new().set_title("Select the Amnesia The Bunker folder");
+        if !self.folder.trim().is_empty() {
+            d = d.set_directory(self.folder.trim());
+        }
+        let Some(p) = d.pick_folder() else { return };
+        match resolve_game_folder(&p) {
+            Some(g) => {
+                self.folder = g.display().to_string();
+                self.folder_msg = None;
+                self.start_load();
+            }
+            None => {
+                self.folder_msg = Some(format!(
+                    "{} isn't the game folder. Pick the \"Amnesia The Bunker\" folder: in Steam, right-click the game, then Manage → Browse local files.",
+                    p.display()
+                ));
+            }
+        }
+    }
+
     fn folder_ui(&mut self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Game folder").default_open(self.gd.is_none()).show(ui, |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.folder).desired_width(f32::INFINITY));
-            if ui.button("Load").clicked() {
-                self.start_load();
+            ui.horizontal(|ui| {
+                if ui.button("Load").clicked() {
+                    self.start_load();
+                }
+                if ui.button("Browse…").clicked() {
+                    self.browse();
+                }
+            });
+            // without game data the main panel shows the message
+            if let Some(m) = self.folder_msg.as_ref().filter(|_| self.gd.is_some()) {
+                ui.colored_label(Color32::LIGHT_RED, m.as_str());
             }
             match &self.load {
                 Load::Loading(p, _) => {
@@ -373,10 +415,10 @@ impl App {
                         ui.label(msg);
                     });
                 }
-                Load::Failed(e) => {
+                Load::Failed(e) if self.gd.is_some() => {
                     ui.colored_label(Color32::LIGHT_RED, e.as_str());
                 }
-                Load::Idle => {}
+                _ => {}
             }
             ui.label(RichText::new("Maps and config files are read from here; nothing is changed.").small().weak());
         });
@@ -409,7 +451,47 @@ const RAT_FEED_COLOR: Color32 = Color32::from_rgb(240, 150, 60);
 const BRICK_COLOR: Color32 = Color32::from_rgb(215, 85, 70);
 
 impl App {
+    /// In place of the maps while there is no game data: what went wrong, and a way to pick the folder.
+    fn folder_prompt(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.3);
+            match &self.load {
+                Load::Failed(e) => {
+                    ui.heading("Couldn't load the game data");
+                    ui.colored_label(Color32::LIGHT_RED, e.as_str());
+                }
+                _ => {
+                    ui.heading("Couldn't find Amnesia: The Bunker");
+                    ui.label("Select the game's install folder. Its files are only read, never changed.");
+                }
+            }
+            ui.add_space(8.0);
+            if ui.add(egui::Button::new(RichText::new("Browse…").size(16.0)).min_size(Vec2::new(140.0, 32.0))).clicked() {
+                self.browse();
+            }
+            if let Some(m) = &self.folder_msg {
+                ui.add_space(6.0);
+                ui.colored_label(Color32::LIGHT_RED, m.as_str());
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("Or type the path under Game folder on the left.").small().weak());
+        });
+    }
+
     fn main_panel(&mut self, ui: &mut egui::Ui) {
+        // the game wasn't found at start: open the picker once the window is showing
+        if self.auto_browse {
+            if ui.ctx().cumulative_frame_nr() >= 2 {
+                self.auto_browse = false;
+                self.browse();
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
+        if self.gd.is_none() && !matches!(self.load, Load::Loading(..)) {
+            self.folder_prompt(ui);
+            return;
+        }
         let (Some(gd), Some(sp)) = (self.gd.clone(), self.spoiler.clone()) else {
             let msg = match &self.load {
                 Load::Loading(p, _) => format!("Loading the game data: {}…", p.lock().unwrap()),

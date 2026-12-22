@@ -711,26 +711,46 @@ impl GameData {
 }
 
 /// Where the game usually is.
+const GAME_DIR: &str = "Amnesia The Bunker";
+
+/// Whether `p` is the game's install folder.
+fn is_game_folder(p: &Path) -> bool {
+    p.join("config").join("item_randomization.cfg").exists()
+}
+
+/// The game folder for a folder someone picked: the game folder itself, or a Steam library (or
+/// its steamapps or common folder) that holds it.
+pub fn resolve_game_folder(p: &Path) -> Option<PathBuf> {
+    [p.to_path_buf(), p.join(GAME_DIR), p.join("common").join(GAME_DIR), p.join("steamapps").join("common").join(GAME_DIR)]
+        .into_iter()
+        .find(|c| is_game_folder(c))
+}
+
 pub fn find_game_folder() -> Option<PathBuf> {
-    let mut candidates = vec![];
+    // Steam's own folders: the game may be in one of them or in another library they list
+    let mut steams: Vec<PathBuf> = vec![];
     if let Some(h) = dirs::home_dir() {
         for steam in [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam", "snap/steam/common/.local/share/Steam"] {
-            let s = h.join(steam);
-            candidates.push(s.join("steamapps/common/Amnesia The Bunker"));
-            // other Steam libraries
-            if let Ok(txt) = fs::read_to_string(s.join("steamapps/libraryfolders.vdf")) {
-                for line in txt.lines() {
-                    let l = line.trim();
-                    if let Some(rest) = l.strip_prefix("\"path\"") {
-                        let p = rest.trim().trim_matches('"').replace("\\\\", "\\");
-                        candidates.push(PathBuf::from(p).join("steamapps/common/Amnesia The Bunker"));
-                    }
+            steams.push(h.join(steam));
+        }
+    }
+    if cfg!(windows) {
+        steams.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
+        steams.push(PathBuf::from(r"D:\SteamLibrary"));
+    }
+    let mut candidates = vec![];
+    for s in &steams {
+        candidates.push(s.join("steamapps").join("common").join(GAME_DIR));
+        if let Ok(txt) = fs::read_to_string(s.join("steamapps").join("libraryfolders.vdf")) {
+            for line in txt.lines() {
+                if let Some(rest) = line.trim().strip_prefix("\"path\"") {
+                    let p = rest.trim().trim_matches('"').replace("\\\\", "\\");
+                    candidates.push(PathBuf::from(p).join("steamapps").join("common").join(GAME_DIR));
                 }
             }
         }
     }
-    candidates.push(PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\Amnesia The Bunker"));
-    candidates.into_iter().find(|p| p.join("config").join("item_randomization.cfg").exists())
+    candidates.into_iter().find(|p| is_game_folder(p))
 }
 
 #[cfg(test)]
@@ -743,5 +763,20 @@ mod tests {
         assert_eq!(pretty_room("SoundOcclusion_CellsA"), "Cells A");
         assert_eq!(pretty_room("Soundscape_On_TortureRoom"), "Torture Room");
         assert_eq!(pretty_room("VisibilityArea_StratOperation"), "Strat Operation");
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    #[test]
+    fn finds_and_resolves_game_folder() {
+        let Some(g) = find_game_folder() else { return }; // game not installed here
+        let lib = g.parent().unwrap().parent().unwrap().parent().unwrap(); // the Steam library
+        for p in [g.clone(), g.parent().unwrap().to_path_buf(), lib.join("steamapps"), lib.to_path_buf()] {
+            assert_eq!(resolve_game_folder(&p).as_deref(), Some(g.as_path()), "from {}", p.display());
+        }
+        assert_eq!(resolve_game_folder(Path::new("/")), None);
+        println!("game at {}", g.display());
     }
 }
