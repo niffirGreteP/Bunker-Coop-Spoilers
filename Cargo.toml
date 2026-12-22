@@ -1,0 +1,19 @@
+[package]
+name = "bunker-spoiler"
+version = "0.1.0"
+edition = "2024"
+description = "Spoiler log for Amnesia: The Bunker with the Bunker Co-op mod's seeded worlds"
+
+[dependencies]
+eframe = "0.38"
+roxmltree = "0.21"
+flate2 = "1.1"
+anyhow = "1"
+dirs = "6"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[profile.dev]
+opt-level = 1
