@@ -15,7 +15,9 @@ pub fn run(seed: Option<String>) -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_title("Bunker Co-op seed spoiler"),
         ..Default::default()
     };
-    eframe::run_native("bunker-spoiler", opts, Box::new(move |_cc| {
+    eframe::run_native("bunker-spoiler", opts, Box::new(move |cc| {
+        // the colors are made for a dark background: don't follow a light system theme
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
         let mut app = App::new();
         if let Some(s) = seed {
             app.seed_text = s;
@@ -147,8 +149,15 @@ impl App {
         let result: LoadResult = Arc::new(Mutex::new(None));
         let (p, r) = (progress.clone(), result.clone());
         std::thread::spawn(move || {
-            let res = GameData::load(&root, &|m| *p.lock().unwrap() = m.to_string()).map_err(|e| format!("{e:#}"));
-            *r.lock().unwrap() = Some(res);
+            // a crash while loading is reported, not left as an endless spinner
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                GameData::load(&root, &|m| *p.lock().unwrap_or_else(|e| e.into_inner()) = m.to_string()).map_err(|e| format!("{e:#}"))
+            }))
+            .unwrap_or_else(|e| {
+                let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                Err(format!("the loader crashed: {why}"))
+            });
+            *r.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
         });
         self.load = Load::Loading(progress, result);
         self.gd = None;
@@ -157,7 +166,7 @@ impl App {
 
     fn poll_load(&mut self) {
         let Load::Loading(_, r) = &self.load else { return };
-        let done = r.lock().unwrap().take();
+        let done = r.lock().unwrap_or_else(|e| e.into_inner()).take();
         match done {
             Some(Ok(gd)) => {
                 if self.settings.is_none() {
@@ -409,7 +418,7 @@ impl App {
             }
             match &self.load {
                 Load::Loading(p, _) => {
-                    let msg = p.lock().unwrap().clone();
+                    let msg = p.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(msg);
@@ -494,7 +503,7 @@ impl App {
         }
         let (Some(gd), Some(sp)) = (self.gd.clone(), self.spoiler.clone()) else {
             let msg = match &self.load {
-                Load::Loading(p, _) => format!("Loading the game data: {}…", p.lock().unwrap()),
+                Load::Loading(p, _) => format!("Loading the game data: {}…", p.lock().unwrap_or_else(|e| e.into_inner())),
                 Load::Failed(e) => format!("Couldn't load the game data:\n{e}\n\nSet the game folder on the left."),
                 Load::Idle if self.gd.is_none() => "Set the game folder on the left (the Amnesia The Bunker install folder).".into(),
                 Load::Idle if self.status.is_empty() => "Enter a world seed on the left.".into(),
