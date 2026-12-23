@@ -10,15 +10,25 @@ use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+/// The full window, and the small one it starts as until a seed is chosen.
+const FULL_SIZE: Vec2 = Vec2::new(1400.0, 900.0);
+const LAUNCHER_SIZE: Vec2 = Vec2::new(480.0, 320.0);
+
 pub fn run(seed: Option<String>) -> anyhow::Result<()> {
+    // a seed on the command line goes straight to the full window
+    let expanded = seed.is_some();
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_title("Bunker Co-op seed spoiler"),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size(if expanded { FULL_SIZE } else { LAUNCHER_SIZE })
+            .with_title("Bunker Co-op seed spoiler"),
+        centered: true,
         ..Default::default()
     };
     eframe::run_native("bunker-spoiler", opts, Box::new(move |cc| {
         // the colors are made for a dark background: don't follow a light system theme
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         let mut app = App::new();
+        app.expanded = expanded;
         if let Some(s) = seed {
             app.seed_text = s;
         }
@@ -81,6 +91,10 @@ impl Layers {
 
 struct App {
     folder: String,
+    /// The full window; until then the small launcher (seed box and log list).
+    expanded: bool,
+    /// A seed was chosen in the launcher: grow into the full window once it is worked out.
+    want_open: bool,
     /// Open the folder picker once the window is up (the game wasn't found at start).
     auto_browse: bool,
     /// Why the last picked folder wasn't accepted.
@@ -109,6 +123,8 @@ impl App {
     fn new() -> App {
         let folder = find_game_folder().map(|p| p.display().to_string()).unwrap_or_default();
         let mut a = App {
+            expanded: false,
+            want_open: false,
             auto_browse: folder.is_empty(),
             folder_msg: None,
             folder,
@@ -233,11 +249,128 @@ impl eframe::App for App {
         if self.dirty {
             self.regenerate();
         }
+        // the game wasn't found at start: open the picker once the window is showing
+        if self.auto_browse {
+            if ui.ctx().cumulative_frame_nr() >= 2 {
+                self.auto_browse = false;
+                self.browse();
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
+        if !self.expanded {
+            if self.want_open && self.spoiler.is_some() {
+                self.expand(ui.ctx());
+            } else {
+                egui::CentralPanel::default_margins().show(ui, |ui| self.launcher(ui));
+                return;
+            }
+        }
 
         egui::Panel::left("settings").resizable(true).default_size(330.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.settings_panel(ui));
         });
         egui::CentralPanel::default_margins().show(ui, |ui| self.main_panel(ui));
+    }
+}
+
+// ----------------------------------------------------------------------------------------------
+// The launcher: the small window the app opens as, with only what it takes to pick a seed
+
+impl App {
+    fn launcher(&mut self, ui: &mut egui::Ui) {
+        if self.gd.is_none() && !matches!(self.load, Load::Loading(..)) {
+            self.folder_prompt(ui);
+            return;
+        }
+        ui.vertical_centered(|ui| {
+            ui.add_space(16.0);
+            ui.heading("Bunker Co-op seed spoiler");
+            ui.label(RichText::new("Where everything is in a Bunker Co-op world").weak());
+            ui.add_space(20.0);
+            if let Load::Loading(p, _) = &self.load {
+                let msg = p.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Reading the game files: {msg}"));
+                });
+                return;
+            }
+
+            ui.label("World seed");
+            let mut open = false;
+            ui.horizontal(|ui| {
+                let w = 220.0;
+                ui.add_space((ui.available_width() - w - 70.0).max(0.0) / 2.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut self.seed_text).hint_text("e.g. 31904").desired_width(w));
+                if ui.ctx().cumulative_frame_nr() < 2 {
+                    r.request_focus();
+                }
+                if r.changed() {
+                    self.dirty = true;
+                    self.want_open = false;
+                }
+                open |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                open |= ui.add_enabled(!self.seed_text.trim().is_empty(), egui::Button::new("Open")).clicked();
+            });
+            if open {
+                self.want_open = true;
+                self.dirty = true;
+                ui.ctx().request_repaint();
+            }
+            // a seed that can't be worked out says why
+            if self.want_open && self.spoiler.is_none() && !self.status.is_empty() {
+                ui.colored_label(Color32::LIGHT_RED, self.status.as_str());
+            }
+
+            ui.add_space(14.0);
+            if self.logged.is_empty() {
+                ui.label(RichText::new("No games in BunkerCoop.log yet: once you've played one, it can be picked here.").small().weak());
+            } else {
+                ui.label(RichText::new("or").weak());
+                ui.add_space(4.0);
+                if let Some(w) = self.logged_menu(ui, "Pick a game from BunkerCoop.log…") {
+                    self.apply_logged(&w);
+                    self.want_open = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+
+            ui.add_space(18.0);
+            let preset = if self.preset < PRESETS.len() { PRESETS[self.preset] } else { "Custom" };
+            let ngp = if self.ngp { ", New Game+" } else { "" };
+            ui.label(RichText::new(format!("Difficulty: {preset}{ngp}. A game from the log brings its own; you can change it in the full window.")).small().weak());
+        });
+    }
+
+    /// Grow into the full window (centered where the system lets the app place it).
+    fn expand(&mut self, ctx: &egui::Context) {
+        self.expanded = true;
+        self.want_open = false;
+        let monitor = ctx.input(|i| i.viewport().monitor_size);
+        let size = monitor.map(|m| FULL_SIZE.min(m * 0.92)).unwrap_or(FULL_SIZE);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        if let Some(m) = monitor {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(((m - size) / 2.0).to_pos2()));
+        }
+    }
+
+    /// The games found in BunkerCoop.log, newest first; returns the one picked.
+    fn logged_menu(&self, ui: &mut egui::Ui, title: &str) -> Option<LoggedWorld> {
+        let mut picked = None;
+        egui::ComboBox::from_id_salt("logged").selected_text(title).width(300.0).show_ui(ui, |ui| {
+            for w in self.logged.iter().rev() {
+                let d = match w.difficulty {
+                    Some(d) => PRESETS[((d + 1).max(0) as usize).min(4)].to_string(),
+                    None => "?".into(),
+                };
+                let ngp = if w.new_game_plus == Some(true) { ", NG+" } else { "" };
+                if ui.selectable_label(false, format!("{}  ({d}{ngp}) — {}", w.seed, w.source)).clicked() {
+                    picked = Some(w.clone());
+                }
+            }
+        });
+        picked
     }
 }
 
@@ -255,19 +388,9 @@ impl App {
         }
         if !self.logged.is_empty() {
             ui.add_space(4.0);
-            let logged = self.logged.clone();
-            egui::ComboBox::from_id_salt("logged").selected_text("Games from BunkerCoop.log…").width(300.0).show_ui(ui, |ui| {
-                for w in logged.iter().rev() {
-                    let d = match w.difficulty {
-                        Some(d) => PRESETS[((d + 1).max(0) as usize).min(4)].to_string(),
-                        None => "?".into(),
-                    };
-                    let ngp = if w.new_game_plus == Some(true) { ", NG+" } else { "" };
-                    if ui.selectable_label(false, format!("{}  ({d}{ngp}) — {}", w.seed, w.source)).clicked() {
-                        self.apply_logged(w);
-                    }
-                }
-            });
+            if let Some(w) = self.logged_menu(ui, "Games from BunkerCoop.log…") {
+                self.apply_logged(&w);
+            }
         }
 
         ui.add_space(10.0);
@@ -463,7 +586,7 @@ impl App {
     /// In place of the maps while there is no game data: what went wrong, and a way to pick the folder.
     fn folder_prompt(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.3);
+            ui.add_space(ui.available_height() * if self.expanded { 0.3 } else { 0.12 });
             match &self.load {
                 Load::Failed(e) => {
                     ui.heading("Couldn't load the game data");
@@ -483,20 +606,24 @@ impl App {
                 ui.colored_label(Color32::LIGHT_RED, m.as_str());
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("Or type the path under Game folder on the left.").small().weak());
+            if self.expanded {
+                ui.label(RichText::new("Or type the path under Game folder on the left.").small().weak());
+            } else {
+                // the launcher has no side panel: the path box goes here
+                ui.label(RichText::new("Or type the path:").small().weak());
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 70.0).min(360.0);
+                    ui.add_space((ui.available_width() - w - 60.0).max(0.0) / 2.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.folder).desired_width(w));
+                    if ui.button("Load").clicked() {
+                        self.start_load();
+                    }
+                });
+            }
         });
     }
 
     fn main_panel(&mut self, ui: &mut egui::Ui) {
-        // the game wasn't found at start: open the picker once the window is showing
-        if self.auto_browse {
-            if ui.ctx().cumulative_frame_nr() >= 2 {
-                self.auto_browse = false;
-                self.browse();
-            } else {
-                ui.ctx().request_repaint();
-            }
-        }
         if self.gd.is_none() && !matches!(self.load, Load::Loading(..)) {
             self.folder_prompt(ui);
             return;
