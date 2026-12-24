@@ -174,6 +174,8 @@ impl App {
                 Err(format!("the loader crashed: {why}"))
             });
             *r.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+            // the loading scratch space is all freed by now: give it back
+            crate::mem::release();
         });
         self.load = Load::Loading(progress, result);
         self.gd = None;

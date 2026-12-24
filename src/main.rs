@@ -1,5 +1,6 @@
 mod app;
 mod data;
+mod mem;
 mod report;
 mod rng;
 mod save;
@@ -22,6 +23,7 @@ With no arguments it opens the window (`bunker-spoiler 31904` opens it on that s
 Presets: 0 Very Easy, 1 Easy, 2 Normal, 3 Hard, 4 Very Hard (default 4, New Game+ on).";
 
 fn main() -> anyhow::Result<()> {
+    mem::tune();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         return app::run(None);
@@ -48,6 +50,7 @@ fn main() -> anyhow::Result<()> {
 
     let seed: i32 = get("--seed").ok_or_else(|| anyhow::anyhow!("--seed is required\n\n{USAGE}"))?.parse()?;
     let gd = data::GameData::load(&root, &|m| eprintln!("{m}…"))?;
+    mem::release();
     let ngp = get("--ngplus").map(|v| v == "1" || v == "true").unwrap_or(true);
     let st = match get("--settings") {
         Some(s) => settings::Settings::from_id_list(&gd.cfg, &s, ngp)?,
